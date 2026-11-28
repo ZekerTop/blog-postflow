@@ -1,4 +1,5 @@
 import base64
+import re
 from urllib.parse import quote
 
 import httpx
@@ -6,6 +7,44 @@ import httpx
 from ..core.errors import UpstreamError
 
 API = "https://api.github.com"
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T[\d:.]+Z\s*")
+ERR_RE = re.compile(r"(?:^|\b)(?:ERROR|FATAL|Error:|Exception:)")
+
+
+def extract_log_summary(log_text: str) -> str:
+    """从 GitHub Actions 失败日志里抽出最关键的报错摘要（SEO 守门 ❌ 项或错误行），最多 6 行 / 500 字。"""
+    lines = [TS_RE.sub("", ANSI_RE.sub("", ln)).strip() for ln in log_text.splitlines()]
+    lines = [ln for ln in lines if ln]
+
+    picked: list[str] = []
+    # 优先：compare_site.py 报告里的 ❌ 阻断标题及下面最多 5 条页面/文件
+    for i, ln in enumerate(lines):
+        if ln.startswith("### ❌"):
+            picked.append(ln.removeprefix("### ").strip())
+            bullets = 0
+            for sub in lines[i + 1:]:
+                if sub.startswith("### "):
+                    break
+                if sub.startswith("- "):
+                    picked.append(sub)
+                    bullets += 1
+                    if bullets >= 5:
+                        break
+    if not picked:
+        # 其次：##[error]（排除只有一句 exit code 1 的泛提示）或日志尾部报错行
+        gh_errs = [ln.removeprefix("##[error]").strip() for ln in lines if ln.startswith("##[error]")]
+        specific = [e for e in gh_errs if not e.startswith("Process completed with exit code")]
+        picked = specific or [ln for ln in lines[-80:] if ERR_RE.search(ln)][-5:] or gh_errs
+
+    out: list[str] = []
+    total = 0
+    for ln in picked[:6]:
+        if total + len(ln) > 500:
+            break
+        out.append(ln)
+        total += len(ln) + 1
+    return "\n".join(out)
 
 
 class GitHubError(UpstreamError):
@@ -101,13 +140,42 @@ class GitHub:
             await self._check(r)
         return problems
 
+    async def _failure_detail(self, repo: str, run_id: int) -> dict:
+        r = await self.client.get(f"/repos/{repo}/actions/runs/{run_id}/jobs", params={"per_page": 10})
+        if r.status_code >= 400:
+            return {}
+        jobs = r.json().get("jobs", [])
+        failed_jobs = [j for j in jobs if j.get("conclusion") and j["conclusion"] != "success"]
+        if not failed_jobs:
+            return {}
+        steps = [s["name"] for j in failed_jobs for s in j.get("steps", [])
+                 if s.get("conclusion") and s["conclusion"] != "success"]
+        detail: dict = {"failed_steps": steps, "job_url": failed_jobs[0].get("html_url", "")}
+        job_id = failed_jobs[0].get("id")
+        if job_id:
+            try:
+                lr = await self.client.get(f"/repos/{repo}/actions/jobs/{job_id}/logs", follow_redirects=True)
+                if lr.status_code == 200:
+                    summary = extract_log_summary(lr.text[-262144:])
+                    if summary:
+                        detail["error_summary"] = summary
+            except Exception:
+                pass
+        return detail
+
     async def runs_for_commit(self, repo: str, sha: str) -> list[dict]:
         r = await self.client.get(f"/repos/{repo}/actions/runs", params={"head_sha": sha, "per_page": 5})
         data = await self._check(r)
-        return [
-            {"name": w["name"], "status": w["status"], "conclusion": w["conclusion"], "url": w["html_url"]}
-            for w in data.get("workflow_runs", [])
-        ]
+        out = []
+        for w in data.get("workflow_runs", []):
+            item = {"name": w["name"], "status": w["status"], "conclusion": w["conclusion"], "url": w["html_url"]}
+            if w.get("conclusion") and w["conclusion"] != "success" and w.get("id"):
+                try:
+                    item |= await self._failure_detail(repo, w["id"])
+                except Exception:
+                    pass
+            out.append(item)
+        return out
 
     async def aclose(self) -> None:
         await self.client.aclose()

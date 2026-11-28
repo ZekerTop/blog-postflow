@@ -16,7 +16,7 @@ English | [简体中文](README_zh.md)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 ![Python](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-backend-009688?logo=fastapi&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-114%20passed-brightgreen)
+![Tests](https://img.shields.io/badge/tests-126%20passed-brightgreen)
 
 ![Editor](docs/images/write.png)
 
@@ -62,9 +62,11 @@ The author's own three blogs (two Hexo, one VuePress) have been migrated with it
 - AI generates an English slug, a 100–130 character description and keywords — **your title is never rewritten**. Without AI, a pinyin slug is generated from the title.
 - Preview the exact file each blog will receive; existing files are detected and only overwritten when you tick the box.
 - Publish to several blogs at once; **one blog failing never affects the others**. Retry or publish to newly added blogs from the history page.
-- Polls GitHub Actions after publishing and links to the commit, the run and the article.
+- Polls GitHub Actions after publishing, links to the commit, the run and the article, and automatically fetches failed job steps and log summaries with clear alert banners and toasts if a build fails.
 - H1 headings inside a new article's body are demoted so each page has a single H1.
-- Draft autosave, import / drag-and-drop `.md`, reading time, shortcuts (`⌘↵` preview, `⌘⇧↵` publish, `?` help), light / dark theme, English / Chinese UI.
+- Server-side Drafts box (SQLite): save multiple drafts (`⌘S`), sync across devices without committing to GitHub, auto-remove after publishing succeeds, plus a local browser buffer for unsaved edits.
+- Built-in Streamable HTTP MCP endpoint (`/mcp`): generate a Bearer token in Settings so AI clients (Claude Code, Codex, Cursor, Antigravity, etc.) can call `list_blogs`, `create_draft`, `list_drafts`, `get_draft`, `update_draft`, and `delete_draft` directly — drafts only, never publishes live.
+- Import / drag-and-drop `.md`, reading time, shortcuts (`⌘S` save draft, `⌘↵` preview, `⌘⇧↵` publish, `?` help), light / dark theme, English / Chinese UI.
 
 **Many blogs, many themes**
 - 14 theme presets: Hexo (generic / Butterfly / NexT / Fluid / Icarus), VuePress theme-hope, VitePress, Hugo, Jekyll, Astro, Docusaurus, plus 3 "classic" formats.
@@ -78,7 +80,7 @@ The author's own three blogs (two Hexo, one VuePress) have been migrated with it
 
 **SEO guard (runs in GitHub Actions)**
 - Shadow mode: build and compare only; the report goes to the Actions run summary. Set one repo variable to actually deploy.
-- Blocks: missing pages or files, URLs dropped from the sitemap, changed `CNAME` / `robots.txt` / `ads.txt`, changed bodies of existing pages.
+- Blocks: missing pages or files, URLs dropped from the sitemap, changed `CNAME` / `robots.txt` / `ads.txt`, changed bodies of existing article/standalone pages (skips list, category, tag, archive, and pagination pages).
 - Warns: changes to title, description, keywords, canonical, og:*, JSON-LD, h1.
 - See [workflows/README.md](workflows/README.md).
 
@@ -157,7 +159,7 @@ Apart from `classic-*`, presets follow each theme's documented front matter. **C
 ## Development
 
 ```sh
-.venv/bin/python -m pytest -q    # 114 tests; GitHub and AI calls are mocked, no network access
+.venv/bin/python -m pytest -q    # 126 tests; GitHub and AI calls are mocked, no network access
 ```
 
 The code is layered `api → services → adapters / integrations / storage → domain / core`; dependencies only point downward, enforced by `tests/test_architecture.py`. Where to change what and how to troubleshoot: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
@@ -168,7 +170,6 @@ The code is layered `api → services → adapters / integrations / storage → 
 - **GitHub only** (source repos and Actions); no GitLab / Gitea yet.
 - Images are not re-hosted: replace Feishu / WeChat image links with your own image host first.
 - AI prompts are tuned for **Chinese content and Chinese search engines** (Baidu). For English blogs, adjust the prompt in `app/integrations/claude.py`.
-- On narrow phone screens (~390px) the top navigation labels wrap; it works, but the layout needs polish.
 
 ## License
 

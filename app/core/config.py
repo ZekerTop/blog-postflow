@@ -55,6 +55,7 @@ class Settings(BaseModel):
     github_token: str = ""
     anthropic_api_key: str = ""
     anthropic_model: str = "claude-opus-5-5"
+    mcp_token: str = ""
     blogs_file: Path = ROOT / "blogs.yml"
     db_file: Path = ROOT / "data" / "postflow.db"
     cookie_secure: bool = True
@@ -95,6 +96,7 @@ def get_settings() -> Settings:
         github_token=env.get("GITHUB_TOKEN", ""),
         anthropic_api_key=env.get("ANTHROPIC_API_KEY", ""),
         anthropic_model=env.get("ANTHROPIC_MODEL", "claude-opus-5-5"),
+        mcp_token=env.get("POSTFLOW_MCP_TOKEN", ""),
         blogs_file=Path(env.get("POSTFLOW_BLOGS_FILE", ROOT / "blogs.yml")),
         db_file=Path(env.get("POSTFLOW_DB_FILE", ROOT / "data" / "postflow.db")),
         cookie_secure=env.get("POSTFLOW_COOKIE_SECURE", "true").lower() != "false",

@@ -129,10 +129,43 @@ def test_body_check_skips_lists_and_404(tmp_path):
     vp = '<html><body><div class="theme-default-content"><p>{}</p></div></body></html>'
     icarus = '<html><body><article class="card-content article"><div class="content">{}</div></article>' \
              '<article class="card-content article"><div class="content">摘要二</div></article></body></html>'
-    live = site(tmp_path / "l", {}, BASE_FILES | {"404.html": vp.format("随机一"), "index.html": icarus.format("摘要一")})
-    new = site(tmp_path / "n", {}, BASE_FILES | {"404.html": vp.format("随机二"), "index.html": icarus.format("新文章")})
+    icarus_one = '<html><body><article class="card-content article"><div class="content">{}</div></article></body></html>'
+    live = site(tmp_path / "l", {}, BASE_FILES | {
+        "404.html": vp.format("随机一"),
+        "index.html": icarus.format("摘要一"),
+        "categories/Tech/index.html": icarus_one.format("旧篇"),
+        "page/8/index.html": icarus_one.format("旧分页"),
+        "tags/Python/index.html": icarus_one.format("旧标签"),
+        "archives/2026/index.html": icarus_one.format("旧归档"),
+        "pages/my-post/index.html": icarus_one.format("原文"),
+        "posts/my-post/index.html": butterfly("原文"),
+    })
+    new = site(tmp_path / "n", {}, BASE_FILES | {
+        "404.html": vp.format("随机二"),
+        "index.html": icarus.format("新文章"),
+        "categories/Tech/index.html": icarus_one.format("新篇"),
+        "page/8/index.html": icarus_one.format("新分页"),
+        "tags/Python/index.html": icarus_one.format("新标签"),
+        "archives/2026/index.html": icarus_one.format("新归档"),
+        "pages/my-post/index.html": icarus_one.format("原文"),
+        "posts/my-post/index.html": butterfly("原文"),
+    })
     r = cs.compare(live, new)
     assert not r["blocking"] and not r["body_changed"]
+
+    # 真实文章页正文变化仍然阻断
+    new_broken = site(tmp_path / "n2", {}, BASE_FILES | {
+        "404.html": vp.format("随机二"),
+        "index.html": icarus.format("新文章"),
+        "categories/Tech/index.html": icarus_one.format("新篇"),
+        "page/8/index.html": icarus_one.format("新分页"),
+        "tags/Python/index.html": icarus_one.format("新标签"),
+        "archives/2026/index.html": icarus_one.format("新归档"),
+        "pages/my-post/index.html": icarus_one.format("被改坏"),
+        "posts/my-post/index.html": butterfly("也被改坏"),
+    })
+    r2 = cs.compare(live, new_broken)
+    assert r2["blocking"] and r2["body_changed"] == ["pages/my-post/index.html", "posts/my-post/index.html"]
 
 
 def test_body_parser_handles_nested_same_tag():

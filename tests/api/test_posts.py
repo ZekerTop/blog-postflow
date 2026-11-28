@@ -77,3 +77,45 @@ def test_enrich_unexpected_error_is_502(client, monkeypatch):
     monkeypatch.setattr(claude, "suggest_metadata", boom)
     r = client.post("/api/enrich", headers=h, json={"title": "T", "body": "正文"})
     assert r.status_code == 502 and r.json()["code"] == "upstream_error"
+
+
+def test_extract_log_summary_and_failed_run_detail(client, fake_github):
+    from app.integrations.github import extract_log_summary
+
+    seo_log = (
+        "2026-11-28T03:06:49Z ## 影子构建比对：❌ 有阻断项，不部署\n"
+        "2026-11-28T03:06:49Z ### ❌ 老页面的正文变了\n"
+        "2026-11-28T03:06:49Z - `categories/Tech/index.html`\n"
+        "2026-11-28T03:06:49Z - `page/8/index.html`\n"
+        "2026-11-28T03:06:49Z ##[error]Process completed with exit code 1.\n"
+    )
+    assert extract_log_summary(seo_log) == (
+        "❌ 老页面的正文变了\n- `categories/Tech/index.html`\n- `page/8/index.html`"
+    )
+    generic_log = (
+        "2026-11-28T03:06:49Z ##[error]FATAL Something broke in hexo generate\n"
+        "2026-11-28T03:06:49Z ##[error]Process completed with exit code 1.\n"
+    )
+    assert extract_log_summary(generic_log) == "FATAL Something broke in hexo generate"
+
+    h = login(client)
+    rec = client.post("/api/publish", headers=h, json={"post": POST, "blog_ids": ["blog1", "blog2"]}).json()
+    fake_github.failed_runs["o/r1"] = {
+        "conclusion": "failure",
+        "failed_step": "与线上比对（SEO 守门）",
+        "log": seo_log,
+    }
+    fake_github.failed_runs["o/r2"] = {
+        "conclusion": "failure",
+        "failed_step": "部署",
+        "log_status": 403,  # 无日志权限时仍保留失败步骤与链接
+    }
+
+    st = client.get(f"/api/status/{rec['id']}").json()
+    b1 = next(r for r in st["results"] if r["blog_id"] == "blog1")
+    b2 = next(r for r in st["results"] if r["blog_id"] == "blog2")
+    assert b1["runs"][0]["failed_steps"] == ["与线上比对（SEO 守门）"]
+    assert b1["runs"][0]["job_url"] == "https://gh/o/r1/job/901"
+    assert "categories/Tech/index.html" in b1["runs"][0]["error_summary"]
+    assert b2["runs"][0]["failed_steps"] == ["部署"]
+    assert "error_summary" not in b2["runs"][0]

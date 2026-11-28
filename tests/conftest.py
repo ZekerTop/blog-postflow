@@ -42,6 +42,7 @@ class FakeGitHub:
         self.auth: dict[str, set[str]] = {}  # 仓库 → 用过的 Authorization 头
         self.commits: list[tuple[str, str, dict]] = []  # (仓库, 提交信息, {路径: 内容或 None})
         self._trees: dict[str, dict] = {}
+        self.failed_runs: dict[str, dict] = {}  # repo → {name, conclusion, failed_step, log, log_status}
 
     def add(self, repo: str, path: str, text: str) -> None:
         self.content[(repo, path)] = text
@@ -53,8 +54,27 @@ class FakeGitHub:
         self.auth.setdefault(repo, set()).add(req.headers.get("authorization", ""))
         p = req.url.path
         if "/actions/runs" in p:
+            if p.endswith("/jobs"):
+                fr = self.failed_runs.get(repo, {})
+                return httpx.Response(200, json={"jobs": [{
+                    "id": 901, "name": "deploy", "conclusion": fr.get("conclusion", "failure"),
+                    "html_url": f"https://gh/{repo}/job/901",
+                    "steps": [{"name": fr.get("failed_step", "与线上比对（SEO 守门）"), "conclusion": "failure"}],
+                }]})
+            if repo in self.failed_runs:
+                fr = self.failed_runs[repo]
+                return httpx.Response(200, json={"workflow_runs": [{
+                    "id": 501, "name": fr.get("name", "deploy"), "status": "completed",
+                    "conclusion": fr.get("conclusion", "failure"), "html_url": f"https://gh/{repo}/run/501",
+                }]})
             return httpx.Response(200, json={"workflow_runs": [
-                {"name": "deploy", "status": "in_progress", "conclusion": None, "html_url": "https://gh/run/1"}]})
+                {"id": 1, "name": "deploy", "status": "in_progress", "conclusion": None, "html_url": "https://gh/run/1"}]})
+        if "/actions/jobs/" in p and p.endswith("/logs"):
+            fr = self.failed_runs.get(repo, {})
+            status = fr.get("log_status", 200)
+            if status != 200:
+                return httpx.Response(status, json={"message": "forbidden"})
+            return httpx.Response(200, text=fr.get("log", ""))
         if "/git/" in p:
             return self._git(req, repo, p)
         path = unquote("/".join(parts[5:]))

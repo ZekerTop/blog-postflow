@@ -16,7 +16,7 @@
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 ![Python](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-backend-009688?logo=fastapi&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-114%20passed-brightgreen)
+![Tests](https://img.shields.io/badge/tests-126%20passed-brightgreen)
 
 ![写作页](docs/images/write.png)
 
@@ -60,9 +60,11 @@
 - AI 生成英文 slug、描述（100～130 字）、关键词；**不改你的标题**。没配 AI 时按标题生成拼音 slug
 - 预览每个博客将要提交的 md，目标文件已存在会提醒，勾选才覆盖
 - 一次发布到多个博客，**单个博客失败不影响其他**，历史页可重发 / 补发
-- 发布后自动轮询 GitHub Actions 状态，给出提交、运行、文章链接
+- 发布后自动轮询 GitHub Actions 状态，给出提交、运行、文章链接；构建失败时自动抓取失败步骤与日志摘要，并在页面顶部和 Toast 给出提醒
 - 新文章正文里的 H1 自动降一级，一页只保留一个 H1
-- 草稿自动保存、导入 / 拖入 `.md`、阅读时长、快捷键（`⌘↵` 预览、`⌘⇧↵` 发布、`?` 帮助）、亮 / 暗主题、中英文界面切换
+- 服务端草稿箱（SQLite）：支持 `⌘S` 保存多篇草稿、跨设备同步且不提交到 GitHub，全部目标博客发布成功后自动移出草稿箱，浏览器本地仍保留防丢暂存
+- 内置 Streamable HTTP MCP 接口（`/mcp`）：在「设置 → MCP 接口」生成 Bearer Token，让 Claude Code、Codex、Cursor、Antigravity 等 AI 客户端调用 `list_blogs`、`create_draft`、`list_drafts`、`get_draft`、`update_draft`、`delete_draft` 直写草稿箱（不直接发布上线）
+- 导入 / 拖入 `.md`、阅读时长、快捷键（`⌘S` 存草稿、`⌘↵` 预览、`⌘⇧↵` 发布、`?` 帮助）、亮 / 暗主题、中英文界面切换
 
 **多博客、多主题**
 - 14 个主题预设：Hexo（通用 / Butterfly / NexT / Fluid / Icarus）、VuePress theme-hope、VitePress、Hugo、Jekyll、Astro、Docusaurus，以及 3 个「经典」格式
@@ -76,7 +78,7 @@
 
 **SEO 守门（GitHub Actions 里运行）**
 - 影子模式：先只构建并比对，报告写在 Actions Summary，确认后加一个变量才真正部署
-- 阻断：页面 / 文件消失、sitemap 地址消失、`CNAME` / `robots.txt` / `ads.txt` 变化、老页面正文变化
+- 阻断：页面 / 文件消失、sitemap 地址消失、`CNAME` / `robots.txt` / `ads.txt` 变化、老文章与独立页正文变化（自动跳过列表、分类、标签、归档与分页页）
 - 提醒：title、description、keywords、canonical、og:*、JSON-LD、h1 变化
 - 详见 [workflows/README.md](workflows/README.md)
 
@@ -155,7 +157,7 @@ docker logs postflow   # 看初始化码
 ## 开发
 
 ```sh
-.venv/bin/python -m pytest -q    # 114 项；GitHub 与 AI 调用全部模拟，不访问外网
+.venv/bin/python -m pytest -q    # 126 项；GitHub 与 AI 调用全部模拟，不访问外网
 ```
 
 代码按 `api → services → adapters / integrations / storage → domain / core` 分层，依赖只能向下，由 `tests/test_architecture.py` 自动检查。改哪里、怎么排障见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
@@ -166,7 +168,6 @@ docker logs postflow   # 看初始化码
 - 只支持 **GitHub**（源码仓库和 Actions），暂不支持 GitLab / Gitea。
 - 图片不做转存：飞书 / 公众号图片要先换成图床链接。
 - AI 提示词针对**中文内容和国内搜索引擎**（百度）调优；英文博客可在 `app/integrations/claude.py` 里改提示词。
-- 手机窄屏（约 390px）下顶部导航文字会换行，功能可用，排版待优化。
 
 ## License
 

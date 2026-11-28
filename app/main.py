@@ -12,6 +12,8 @@ from starlette.middleware.sessions import SessionMiddleware
 from .api import articles as articles_routes
 from .api import auth as auth_routes
 from .api import config as config_routes
+from .api import drafts as drafts_routes
+from .api import mcp as mcp_routes
 from .api import posts as posts_routes
 from .core.config import Settings, ensure_session_secret, get_settings
 from .core.errors import AppError
@@ -20,8 +22,11 @@ from .integrations.github import GitHub
 from .services.ai import AIService
 from .services.articles import ArticleService
 from .services.config import ConfigService
+from .services.drafts import DraftService
+from .services.mcp import MCPService
 from .services.publisher import Publisher
 from .storage.config_store import ConfigStore
+from .storage.draft_store import DraftStore
 from .storage.publish_store import PublishStore
 
 STATIC = Path(__file__).parent / "static"
@@ -49,12 +54,16 @@ def create_app(settings: Settings, github_factory: Callable[[str], GitHub] = Git
         yield
         await config.aclose()
 
+    drafts = DraftService(DraftStore(settings.db_file))
+    ai = AIService(config)
     app = FastAPI(title="blog-postflow", docs_url=None, redoc_url=None, lifespan=lifespan)
     app.state.settings = settings
     app.state.config = config
-    app.state.publisher = Publisher(config, PublishStore(settings.db_file))
+    app.state.drafts = drafts
+    app.state.publisher = Publisher(config, PublishStore(settings.db_file), drafts)
     app.state.articles = ArticleService(config)
-    app.state.ai = AIService(config)
+    app.state.ai = ai
+    app.state.mcp = MCPService(config, drafts, ai)
 
     app.add_middleware(
         SessionMiddleware,
@@ -69,8 +78,10 @@ def create_app(settings: Settings, github_factory: Callable[[str], GitHub] = Git
         resp = await call_next(request)
         for k, v in SECURITY_HEADERS.items():
             resp.headers.setdefault(k, v)
-        if request.url.path.startswith("/api/"):
+        if request.url.path.startswith("/api/") or request.url.path == "/mcp":
             resp.headers["Cache-Control"] = "no-store"  # 接口返回不进浏览器 / 代理缓存
+        elif request.url.path == "/" or request.url.path.startswith("/static/"):
+            resp.headers["Cache-Control"] = "no-cache"  # 静态资源每次走 ETag 校验，发布后不吃旧缓存
         return resp
 
     @app.exception_handler(AppError)
@@ -79,6 +90,8 @@ def create_app(settings: Settings, github_factory: Callable[[str], GitHub] = Git
 
     app.include_router(auth_routes.router)
     app.include_router(config_routes.router)
+    app.include_router(drafts_routes.router)
+    app.include_router(mcp_routes.router)
     app.include_router(posts_routes.router)
     app.include_router(articles_routes.router)
     app.mount("/static", StaticFiles(directory=STATIC), name="static")

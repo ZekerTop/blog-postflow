@@ -1,5 +1,5 @@
 """请求体定义。响应直接返回 dict / 领域模型。"""
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ..domain.post import Post
 
@@ -64,6 +64,26 @@ class PublishIn(BaseModel):
     blog_ids: list[str]
     overwrite: bool = False
     paths: dict[str, str] = {}  # 博客 id → 已有文章路径（编辑老文章时写回原文件）
+    draft_id: int | None = None
+
+
+class DraftEditing(BaseModel):
+    blog_id: str
+    path: str
+
+
+class DraftIn(BaseModel):
+    title: str = ""
+    slug: str = ""
+    date: str = ""
+    tags: list[str] = Field(default_factory=list)
+    categories: list[str] = Field(default_factory=list)
+    description: str = ""
+    keywords: list[str] = Field(default_factory=list)
+    cover: str = ""
+    body: str = ""
+    blog_ids: list[str] = Field(default_factory=list)
+    editing: DraftEditing | None = None
 
 
 class ArticlePathIn(BaseModel):

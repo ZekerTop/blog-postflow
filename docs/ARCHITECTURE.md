@@ -57,23 +57,28 @@ app/
     markdown.py              唯一的渲染器：按 options 输出 front matter（fields/date_format/empty…）和处理正文（H1、more）
     base.py                  yaml_scalar（必要时才加引号）、段落切分
   integrations/
-    github.py                Contents API 读写文件、查询 Actions 运行
+    github.py                Contents API 读写文件、查询 Actions 运行与失败步骤/日志摘要
     claude.py                Anthropic 格式（官方或兼容中转，base_url 显式传入）：元数据补全 + 测试连接；提示词在这里
     openai_compat.py         OpenAI 兼容格式（/chat/completions，DeepSeek、Kimi、OpenRouter、聚合中转）
   storage/
     publish_store.py         发布记录与各博客结果（SQLite）
+    draft_store.py           服务端草稿箱存储（SQLite）
     config_store.py          设置页保存的键值（密码哈希、Token、Key、模型）和博客列表（同一个 SQLite）
   services/
-    publisher.py             预览、发布、重发、状态、历史；单博客失败隔离
-    config.py                首次初始化、登录判定 + 限速、改密码、密钥（只回传末 4 位）、博客增删改查与连接自检、按博客取 GitHub 客户端
+    publisher.py             预览、发布、重发、状态、历史；单博客失败隔离；全部发布成功后自动清理关联草稿
+    drafts.py                服务端草稿箱业务：增删改查、空草稿校验、关联编辑状态
+    mcp.py                   内置 MCP 服务（JSON-RPC 2.0 / Streamable HTTP）：草稿箱与博客列表工具（不直接发布）
+    config.py                首次初始化、登录判定 + 限速、改密码、密钥（只回传末 4 位）、MCP Token 生成/校验、博客增删改查与连接自检、按博客取 GitHub 客户端
     articles.py              「文章」页：列出仓库里的已发布文章、载入（parse）、删除（与放行名单同一提交）
     allowlist.py             SEO 守门放行名单：删除 / 编辑改了正文时登记页面（文件名 + abbrlink）
     ai.py                    AI 补全：按「设置 → AI 接口」选格式，统一错误说明；测试连接
   api/
-    deps.py                  从 app.state 取服务、require_login（会话 + CSRF）
+    deps.py                  从 app.state 取服务、require_login（会话 + CSRF）、require_mcp_token（Bearer Token + 限速）
     schemas.py               请求体模型
     auth.py                  /api/setup /api/login /api/logout /api/password /api/me
-    config.py                /api/config（设置页：密钥、博客增删改查、检查连接）
+    config.py                /api/config（设置页：密钥、MCP Token、博客增删改查、检查连接）
+    drafts.py                /api/drafts（服务端草稿箱增删改查）
+    mcp.py                   /mcp（Streamable HTTP JSON-RPC 2.0 入口）
     articles.py              /api/blogs/{id}/articles（列出 / 载入 / 删除已发布文章）
     posts.py                 /api/enrich /preview /publish /publish/{id}/retry /status/{id} /history
   static/
@@ -106,6 +111,9 @@ deploy/                      nginx 示例、服务器运维脚本
 | AI 填的标题/slug/标签不满意 | `integrations/claude.py` 的 `SYSTEM` 提示词；字段增减改 `domain/post.py:PostMetadata` | 前端 `app.js` 回填 |
 | 新增文章字段（如封面图） | `domain/post.py:Post` → 适配器输出 → `static/index.html` + `app.js` 表单 | 各层测试 |
 | 发布流程逻辑（覆盖、重试、并发） | `services/publisher.py` | `tests/services/` |
+| 服务端草稿箱（保存、多设备同步、发布后自动移除） | `storage/draft_store.py`、`services/drafts.py`、`api/drafts.py` | `tests/services/test_drafts.py`、`tests/api/test_drafts.py` |
+| 内置 MCP 接口（AI 直传草稿箱、Token 鉴权） | `services/mcp.py`、`api/mcp.py`、`services/config.py` | `tests/services/test_mcp.py`、`tests/api/test_mcp.py` |
+| Actions 失败诊断与前端提醒 | `integrations/github.py`（`_failure_detail` / `extract_log_summary`）、`static/app.js` | `tests/api/test_posts.py` |
 | 新增接口 | `api/` 对应路由文件 + `api/schemas.py`；业务写在 `services/` | `tests/api/` |
 | 新接一个外部服务 | `integrations/` 新文件，出错抛 `UpstreamError` | 在 `services/` 里调用 |
 | GitHub Token 选择（博客专用 > 全局） | `services/config.py:ConfigService.github(blog)`；专用 Token 存 settings 表 `blog_token:<id>` | `tests/api/test_config.py` |

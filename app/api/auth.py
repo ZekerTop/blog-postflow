@@ -5,9 +5,10 @@ from fastapi import APIRouter, Depends, Request
 
 from ..core.errors import AppError
 from ..services.config import ConfigService
+from ..services.drafts import DraftService
 from ..services.publisher import Publisher
 from ..core.security import password_version
-from .deps import client_key, get_config, get_publisher, require_login
+from .deps import client_key, get_config, get_drafts, get_publisher, require_login
 from .schemas import LoginIn, PasswordIn, SetupIn
 
 router = APIRouter(prefix="/api")
@@ -56,7 +57,7 @@ async def change_password(data: PasswordIn, request: Request, config: ConfigServ
 
 
 @router.get("/me", dependencies=[Depends(require_login)])
-async def me(request: Request, publisher: Publisher = Depends(get_publisher)):
+async def me(request: Request, publisher: Publisher = Depends(get_publisher), drafts: DraftService = Depends(get_drafts)):
     blogs = [{"id": b.id, "name": b.name, "repo": b.repo, "branch": b.branch, "adapter": b.adapter}
              for b in publisher.blogs.values()]
-    return {"csrf": request.session["csrf"], "blogs": blogs}
+    return {"csrf": request.session["csrf"], "blogs": blogs, "draft_count": drafts.count()}

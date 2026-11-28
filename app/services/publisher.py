@@ -12,6 +12,7 @@ from ..domain.post import Post, Rendered
 from ..storage.publish_store import PublishStore
 from .allowlist import ALLOW_FILE, body_of, with_entries
 from .config import ConfigService
+from .drafts import DraftService
 
 log = logging.getLogger("postflow.publisher")
 
@@ -49,9 +50,10 @@ class Publisher:
     """博客列表和 GitHub 客户端每次从 ConfigService 取，「设置」页改完立即生效，不用重启。
     每个博客用自己的 GitHub 客户端（各博客的仓库可以在不同账号，Token 各自配置）。"""
 
-    def __init__(self, config: ConfigService, store: PublishStore):
+    def __init__(self, config: ConfigService, store: PublishStore, drafts: DraftService | None = None):
         self.config = config
         self.store = store
+        self.drafts = drafts
 
     @property
     def blogs(self) -> dict[str, BlogConfig]:
@@ -109,7 +111,8 @@ class Publisher:
                                          "editing": blog.id in paths})
         return out
 
-    async def publish(self, post: Post, blog_ids: list[str], overwrite: bool, paths: dict[str, str] | None = None) -> dict:
+    async def publish(self, post: Post, blog_ids: list[str], overwrite: bool,
+                      paths: dict[str, str] | None = None, draft_id: int | None = None) -> dict:
         targets = self.pick(blog_ids)
         paths = {k: v for k, v in (paths or {}).items() if k in blog_ids}
         for b in targets:  # 先校验路径，免得记了一条无效的发布记录
@@ -118,7 +121,10 @@ class Publisher:
         # 编辑已有文章的原路径随记录保存，重发时仍写回原文件
         pid = self.store.new_publish(post.model_dump(mode="json") | ({"_paths": paths} if paths else {}))
         await asyncio.gather(*(self._publish_one(pid, b, post, overwrite, paths.get(b.id)) for b in targets))
-        return self.store.get(pid)
+        rec = self.store.get(pid)
+        if draft_id is not None and self.drafts is not None and rec["results"] and all(r["ok"] for r in rec["results"]):
+            rec["draft_deleted"] = self.drafts.delete_if_exists(draft_id)
+        return rec
 
     async def retry(self, pid: int, blog_ids: list[str], overwrite: bool) -> dict:
         rec = self._record(pid)

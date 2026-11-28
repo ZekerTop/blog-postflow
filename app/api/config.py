@@ -34,6 +34,17 @@ async def test_ai(data: AITestIn, ai: AIService = Depends(get_ai)):
     return await ai.test(data.model_dump())
 
 
+@router.post("/mcp/generate")
+async def generate_mcp_token(config: ConfigService = Depends(get_config)):
+    return {"token": config.generate_mcp_token(), "mcp_token": config.mcp_token_view()}
+
+
+@router.post("/mcp/clear")
+async def clear_mcp_token(config: ConfigService = Depends(get_config)):
+    config.clear_mcp_token()
+    return {"mcp_token": config.mcp_token_view()}
+
+
 @router.post("/blogs")
 async def add_blog(data: BlogIn, config: ConfigService = Depends(get_config)):
     return blog_out(config.save_blog(data.model_dump(), is_new=True), config)

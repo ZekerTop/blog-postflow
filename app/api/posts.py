@@ -27,7 +27,7 @@ async def preview(data: PublishIn, publisher: Publisher = Depends(get_publisher)
 
 @router.post("/publish")
 async def publish(data: PublishIn, publisher: Publisher = Depends(get_publisher)):
-    return await publisher.publish(data.post, data.blog_ids, data.overwrite, data.paths)
+    return await publisher.publish(data.post, data.blog_ids, data.overwrite, data.paths, data.draft_id)
 
 
 @router.post("/publish/{pid}/retry")

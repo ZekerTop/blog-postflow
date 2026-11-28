@@ -54,6 +54,8 @@ def test_security_headers(client):
     assert "script-src 'self'" in r.headers["content-security-policy"]
     assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
     assert r.headers["x-frame-options"] == "DENY" and r.headers["x-content-type-options"] == "nosniff"
+    assert r.headers["cache-control"] == "no-cache"
+    assert client.get("/static/style.css").headers["cache-control"] == "no-cache"
     assert "<script>" not in r.text  # CSP 禁止内联脚本，页面里不能有
     login(client)
     assert client.get("/api/me").headers["cache-control"] == "no-store"

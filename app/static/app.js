@@ -10,11 +10,12 @@ const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 const SLUG_RE = /^[0-9A-Za-z\u4e00-\u9fff]+(?:[-_][0-9A-Za-z\u4e00-\u9fff]+)*$/;  // 与后端 domain/post.py 一致
 const SLUG_RECOMMENDED = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const SLUG_EXAMPLE = "python-314-free-threading-template-strings-upgrade";
-const DRAFT_KEY = "pf-draft", DRAFT_FIELDS = ["body", "title", "slug", "date", "categories", "tags", "keywords", "description", "cover"];
+const DRAFT_KEY = "pf-draft", DRAFT_META_KEY = "pf-draft-meta", DRAFT_FIELDS = ["body", "title", "slug", "date", "categories", "tags", "keywords", "description", "cover"];
 
 let csrf = "", blogs = [], adapters = [], currentId = null, previews = [], editingBlog = null, records = [];
 let editing = null;  // 正在编辑的已发布文章 { blog_id, path }：发布时写回原文件
 let articles = [];
+let draftsList = [], activeDraft = null, draftDirty = false;
 
 /* ---------- 基础 ---------- */
 async function api(path, body) {
@@ -29,12 +30,13 @@ async function api(path, body) {
   return data;
 }
 
-function toast(msg, type = "") {
+function toast(msg, type = "", duration = 0) {
   const el = document.createElement("div");
   el.className = `toast ${type}`;
   el.innerHTML = `<span class="dot"></span><span>${esc(msg)}</span>`;
   $("toasts").append(el);
-  setTimeout(() => { el.classList.add("out"); setTimeout(() => el.remove(), 250); }, type === "err" ? 5000 : 2600);
+  const ms = duration || (type === "err" ? 5000 : 2600);
+  setTimeout(() => { el.classList.add("out"); setTimeout(() => el.remove(), 250); }, ms);
 }
 
 async function busy(btn, fn) {
@@ -98,7 +100,7 @@ document.querySelectorAll("[data-lang-toggle]").forEach(b => b.onclick = () => {
   i18n.set(i18n.lang === "en" ? "zh" : "en");
   langButtons(); applyTheme(store.get("pf-theme") || "auto");
   if (!$("auth").classList.contains("hidden")) { typer(); return; }
-  renderTargets(); checkSlug(); descHint(); if ($("saved").textContent !== "Markdown") writeDraft();
+  renderTargets(); checkSlug(); descHint(); renderDraftBar(); updateSavedStatus(); if ($("saved").textContent !== "Markdown") writeDraft();
   route();
   if (currentId && !$("result").classList.contains("hidden")) refresh().catch(() => {});
 });
@@ -170,7 +172,7 @@ $("setup").onsubmit = e => {
 }));
 
 $("btnLogout").onclick = async () => {
-  const { ok } = await confirmDialog({ title: t("退出登录？"), text: t("草稿会保留在这个浏览器里。"), ok: t("退出") });
+  const { ok } = await confirmDialog({ title: t("退出登录？"), text: t("已存草稿会留在服务器里，当前未保存的输入也会暂存在这个浏览器中。"), ok: t("退出") });
   if (!ok) return;
   await api("/api/logout", {}).catch(() => {});
   showAuth("login");
@@ -186,9 +188,17 @@ async function boot() {
 async function enterApp(fromBtn) {
   const me = await api("/api/me");
   csrf = me.csrf; blogs = me.blogs;
+  setDraftCount(me.draft_count || 0);
   renderTargets();
   restoreDraft();
   try { setEditing(JSON.parse(store.get("pf-editing") || "null")); } catch { setEditing(null); }
+  let savedMeta = null;
+  try { savedMeta = JSON.parse(store.get(DRAFT_META_KEY) || "null"); } catch {}
+  setActiveDraft(savedMeta);
+  if (savedMeta?.id) {
+    api(`/api/drafts/${savedMeta.id}`).then(d => setActiveDraft({ id: d.id, updated_at: d.updated_at }))
+      .catch(() => setActiveDraft(null));
+  }
   if (fromBtn) await leaveAuth(fromBtn); else { $("auth").classList.add("hidden"); fx.stop(); }
   $("app").classList.remove("hidden");
   $("app").classList.remove("app-enter"); void $("app").offsetWidth; $("app").classList.add("app-enter");
@@ -203,9 +213,10 @@ function localNow() {
 
 /* ---------- 路由 ---------- */
 function route() {
-  const view = ["write", "articles", "history", "settings"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "write";
+  const view = ["write", "drafts", "articles", "history", "settings"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "write";
   document.querySelectorAll("#nav a").forEach(a => a.classList.toggle("on", a.dataset.view === view));
   document.querySelectorAll(".view").forEach(v => v.classList.toggle("hidden", v.id !== `view-${view}`));
+  if (view === "drafts") loadDrafts();
   if (view === "history") loadHistory();
   if (view === "articles") loadArticles();
   if (view === "settings") loadConfig();
@@ -227,7 +238,10 @@ if (!IS_MAC) document.querySelectorAll("kbd.mod").forEach(k => k.textContent = "
 document.addEventListener("keydown", e => {
   if ($("app").classList.contains("hidden") || document.querySelector("dialog[open]:not(#dlgPreview)")) return;
   const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName);
-  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+    const view = location.hash.slice(1) || "write";
+    if (view === "write" && !$("dlgPreview").open) { e.preventDefault(); saveServerDraft(false); }
+  } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
     e.preventDefault();
     if (location.hash.slice(1) !== "write" && location.hash) location.hash = "write";
     if (e.shiftKey) $("dlgPreview").open ? $("btnPublishFromPreview").click() : publish(false);
@@ -237,15 +251,70 @@ document.addEventListener("keydown", e => {
 
 /* ---------- 写作：草稿、导入、计数 ---------- */
 let draftTimer = 0;
+const hasEditorContent = () => DRAFT_FIELDS.some(k => k !== "date" && $(k).value.trim());
+const hasUnsavedChanges = () => hasEditorContent() && (!activeDraft || draftDirty);
+
+function setDraftCount(n) {
+  const el = $("draftCount");
+  if (!el) return;
+  el.textContent = n > 0 ? String(n) : "";
+  el.classList.toggle("hidden", n <= 0);
+}
+
+async function refreshDraftCount() {
+  try {
+    const list = await api("/api/drafts");
+    draftsList = list;
+    setDraftCount(list.length);
+  } catch {}
+}
+
+function renderDraftBar() {
+  $("draftBar").classList.toggle("hidden", !activeDraft);
+  if (!activeDraft) return;
+  $("draftBarId").textContent = String(activeDraft.id);
+  const when = activeDraft.updated_at ? activeDraft.updated_at.replace("T", " ").slice(0, 16) : "";
+  $("draftBarSub").textContent = draftDirty
+    ? t("有未保存的修改 · 按 ⌘S 或点「存草稿」更新")
+    : (when ? t("上次保存于 {time} · 发布成功后会自动移出草稿箱", { time: when }) : t("发布成功后会自动移出草稿箱"));
+}
+
+function updateSavedStatus() {
+  if (activeDraft && draftDirty) {
+    $("saved").textContent = t("草稿 #{id} · 有未保存修改", { id: activeDraft.id });
+    return;
+  }
+  if (activeDraft && !draftDirty) {
+    const when = activeDraft.updated_at ? activeDraft.updated_at.replace("T", " ").slice(11, 16) : "";
+    $("saved").textContent = when
+      ? t("服务器草稿 #{id} 已保存 {time}", { id: activeDraft.id, time: when })
+      : t("服务器草稿 #{id} 已保存", { id: activeDraft.id });
+    return;
+  }
+  const empty = !hasEditorContent();
+  if (empty) { $("saved").textContent = "Markdown"; return; }
+  const now = new Date();
+  $("saved").textContent = t("本地已暂存 {time}", { time: `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}` });
+}
+
+function setActiveDraft(d) {
+  activeDraft = d && d.id ? { id: d.id, updated_at: d.updated_at || "" } : null;
+  store.set(DRAFT_META_KEY, activeDraft ? JSON.stringify(activeDraft) : null);
+  renderDraftBar();
+  updateSavedStatus();
+}
+
 function writeDraft() {
   clearTimeout(draftTimer); draftTimer = 0;
   const d = Object.fromEntries(DRAFT_FIELDS.map(k => [k, $(k).value]));
   const empty = DRAFT_FIELDS.every(k => k === "date" || !d[k].trim());
   store.set(DRAFT_KEY, empty ? null : JSON.stringify(d));
-  const now = new Date();
-  $("saved").textContent = empty ? "Markdown" : t("草稿已保存 {time}", { time: `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}` });
+  updateSavedStatus();
 }
-function saveDraft() { clearTimeout(draftTimer); draftTimer = setTimeout(writeDraft, 400); }
+function saveDraft(markDirty = true) {
+  if (markDirty) { draftDirty = true; if (activeDraft) renderDraftBar(); }
+  clearTimeout(draftTimer); draftTimer = setTimeout(writeDraft, 400);
+}
 // 刷新 / 关标签页 / 切走时立刻写，避免丢掉最后 0.4 秒的输入
 addEventListener("pagehide", () => { if (draftTimer) writeDraft(); });
 document.addEventListener("visibilitychange", () => { if (document.hidden && draftTimer) writeDraft(); });
@@ -256,7 +325,7 @@ function restoreDraft() {
   if (!$("date").value) $("date").value = localNow();
   updateCount(); checkSlug(); descHint();
 }
-DRAFT_FIELDS.forEach(k => $(k).addEventListener("input", saveDraft));
+DRAFT_FIELDS.forEach(k => $(k).addEventListener("input", () => saveDraft(true)));
 
 function updateCount() {
   const n = $("body").value.replace(/\s/g, "").length;
@@ -327,19 +396,28 @@ function descHint() {
 }
 $("description").addEventListener("input", descHint);
 
-function fillAll(v) {
+function fillAll(v, markDirty = false) {
   DRAFT_FIELDS.forEach(k => $(k).value = v[k] ?? "");
   autoSlug = "";
-  updateCount(); checkSlug(); descHint(); saveDraft();
+  updateCount(); checkSlug(); descHint();
+  draftDirty = markDirty;
+  writeDraft();
 }
 
 $("btnNew").onclick = async () => {
-  if (DRAFT_FIELDS.some(k => k !== "date" && $(k).value.trim())) {
-    const { ok } = await confirmDialog({ title: t("开始新文章？"), text: t("当前正文和元数据会被清空，草稿也会删除。"), ok: t("清空"), danger: true });
+  if (hasUnsavedChanges()) {
+    const { ok } = await confirmDialog({
+      title: t("开始新文章？"),
+      text: activeDraft
+        ? t("当前未保存的修改会被清空（服务器上的草稿 #{id} 仍会保留）。", { id: activeDraft.id })
+        : t("当前正文和元数据会被清空，本地暂存也会删除。"),
+      ok: t("清空"), danger: true,
+    });
     if (!ok) return;
   }
-  fillAll({ date: localNow() });
+  setActiveDraft(null);
   setEditing(null);
+  fillAll({ date: localNow() }, false);
   $("result").classList.add("hidden"); stopPolling();
   $("body").focus();
 };
@@ -380,9 +458,67 @@ function renderTargets() {
       <span class="box"></span>
       <span class="t-main"><span class="t-name">${esc(b.name)}</span><span class="t-sub">${esc(b.repo)} · ${esc(b.branch)}</span></span>
       <span class="tag">${esc(b.adapter)}</span></label>`).join("");
+  $("targets").querySelectorAll("input").forEach(i => i.addEventListener("change", () => {
+    draftDirty = true;
+    if (activeDraft) { renderDraftBar(); updateSavedStatus(); }
+  }));
   $("noBlogs").classList.toggle("hidden", blogs.length > 0);
   ["btnPreview", "btnPublish"].forEach(id => $(id).disabled = !blogs.length);
 }
+
+function draftPayload() {
+  return {
+    title: $("title").value.trim(),
+    slug: $("slug").value.trim(),
+    date: $("date").value,
+    tags: list($("tags").value),
+    categories: list($("categories").value),
+    description: $("description").value.trim(),
+    keywords: list($("keywords").value),
+    cover: $("cover").value.trim(),
+    body: $("body").value,
+    blog_ids: [...document.querySelectorAll("#targets input:checked")].map(i => i.value),
+    editing: editing ? { blog_id: editing.blog_id, path: editing.path } : null,
+  };
+}
+
+async function saveServerDraft(asNew = false) {
+  const data = draftPayload();
+  const hasAny = [data.title, data.slug, data.description, data.cover, data.body.trim()].some(Boolean)
+    || [data.tags, data.categories, data.keywords].some(a => a.length);
+  if (!hasAny) { toast(t("草稿内容为空，至少填标题或正文"), "err"); $("body").focus(); return; }
+  const btn = asNew ? $("btnDraftSaveAs") : $("btnSaveDraft");
+  await busy(btn, async () => {
+    try {
+      let saved, msg;
+      if (activeDraft && !asNew) {
+        try {
+          saved = await api(`/api/drafts/${activeDraft.id}`, data);
+          msg = t("草稿已更新");
+        } catch (err) {
+          if (!/不存在|not found/i.test(err.message)) throw err;
+          saved = await api("/api/drafts", data);
+          msg = t("原草稿已不存在，已另存为新草稿");
+        }
+      } else {
+        saved = await api("/api/drafts", data);
+        msg = t(asNew ? "已另存为新草稿" : "已存入草稿箱");
+      }
+      draftDirty = false;
+      setActiveDraft({ id: saved.id, updated_at: saved.updated_at });
+      await refreshDraftCount();
+      toast(msg);
+    } catch (e) { toast(e.message, "err"); }
+  });
+}
+$("btnSaveDraft").onclick = () => saveServerDraft(false);
+$("btnDraftSaveAs").onclick = () => saveServerDraft(true);
+$("btnStopDraft").onclick = () => {
+  setActiveDraft(null);
+  draftDirty = hasEditorContent();
+  updateSavedStatus();
+  toast(t("已取消草稿关联，原草稿仍保留在草稿箱"));
+};
 
 $("btnEnrich").onclick = () => {
   if (!$("body").value.trim()) { toast(t("先粘贴正文"), "err"); $("body").focus(); return; }
@@ -407,6 +543,7 @@ function payload() {
     blog_ids: [...document.querySelectorAll("#targets input:checked")].map(i => i.value),
     overwrite: $("overwrite").checked,
     paths: editing ? { [editing.blog_id]: editing.path } : {},
+    draft_id: activeDraft ? activeDraft.id : null,
   };
 }
 
@@ -457,7 +594,14 @@ async function publish(skipConfirm) {
       const rec = await api("/api/publish", p);
       currentId = rec.id;
       const okN = rec.results.filter(r => r.ok).length;
-      toast(okN === rec.results.length ? t("已提交，等待构建") : t("{n} 个失败，见发布结果", { n: rec.results.length - okN }), okN === rec.results.length ? "" : "err");
+      if (rec.draft_deleted) {
+        draftDirty = false;
+        setActiveDraft(null);
+        refreshDraftCount();
+      }
+      toast(okN === rec.results.length
+        ? t(rec.draft_deleted ? "已提交，等待构建；草稿已自动移出" : "已提交，等待构建")
+        : t("{n} 个失败，见发布结果", { n: rec.results.length - okN }), okN === rec.results.length ? "" : "err");
       await refresh(true);
     } catch (e) { toast(e.message, "err"); }
   });
@@ -466,48 +610,88 @@ $("btnPublish").onclick = () => publish(false);
 $("btnPublishFromPreview").onclick = () => { $("dlgPreview").close(); publish(true); };
 
 /* ---------- 发布结果（自动轮询 Actions 状态） ---------- */
+const RUN_LABELS = { failure: "部署失败", cancelled: "已取消", timed_out: "构建超时", skipped: "已跳过" };
 function runBadge(r) {
   if (r.conclusion === "success") return `<span class="badge ok"><span class="dot"></span>${t("已部署")}</span>`;
-  if (r.conclusion) return `<span class="badge err"><span class="dot"></span>${esc(r.conclusion)}</span>`;
+  if (r.conclusion) return `<span class="badge err"><span class="dot"></span>${esc(t(RUN_LABELS[r.conclusion] || r.conclusion))}</span>`;
   return `<span class="badge run"><span class="dot"></span>${t(r.status === "queued" ? "排队中" : "构建中")}</span>`;
 }
 const blogName = id => blogs.find(b => b.id === id)?.name || id;
+const hasRunFail = r => r.ok && (r.runs || []).some(x => x.conclusion && x.conclusion !== "success");
 
 function resultRows(rec) {
-  return rec.results.map(r => `
+  return rec.results.map(r => {
+    const failedRuns = (r.runs || []).filter(x => x.conclusion && x.conclusion !== "success");
+    return `
     <div class="row"><div class="r-main">
       <div class="r-title">${esc(blogName(r.blog_id))}
         ${r.ok ? `<span class="badge ok">${t("已提交")}</span>` : `<span class="badge err">${t("失败")}</span>`}
         ${r.ok ? (r.runs?.length ? r.runs.map(runBadge).join("") : `<span class="badge">${t("Actions 未开始")}</span>`) : ""}</div>
       <div class="r-sub mono">${esc(r.path)}</div>
       ${r.ok ? `<div class="r-links"><a href="${esc(r.commit_url)}" target="_blank" rel="noopener">${icon("external")}${t("提交 {sha}", { sha: esc(r.commit_sha.slice(0, 7)) })}</a>
-        ${r.runs?.map(x => `<a href="${esc(x.url)}" target="_blank" rel="noopener">${icon("external")}${esc(x.name)}</a>`).join("") || ""}
+        ${r.runs?.map(x => `<a href="${esc(x.job_url || x.url)}" target="_blank" rel="noopener">${icon("external")}${esc(x.name)}</a>`).join("") || ""}
         ${r.post_url ? `<a href="${esc(r.post_url)}" target="_blank" rel="noopener">${icon("external")}${t("文章")}</a>` : ""}</div>` : ""}
       ${r.error ? `<div class="r-err">${esc(t(r.error))}</div>` : ""}
       ${r.runs_error ? `<div class="r-err">${esc(t(r.runs_error))}</div>` : ""}
-    </div></div>`).join("");
+      ${failedRuns.map(x => `
+        <div class="r-err">${x.failed_steps?.length
+          ? esc(t("失败步骤：{steps}", { steps: x.failed_steps.join(t("、")) }))
+          : esc(t("构建部署失败，点上方 {name} 链接查看完整日志", { name: x.name }))}</div>
+        ${x.error_summary ? `<pre class="r-log">${esc(x.error_summary)}</pre>` : ""}`).join("")}
+    </div></div>`;
+  }).join("");
 }
 
-let pollTimer = 0, pollLeft = 0;
+let pollTimer = 0, pollLeft = 0, notifiedPublishId = null;
 const pending = rec => rec.results.some(r => r.ok && !r.runs_error && (!r.runs?.length || r.runs.some(x => !x.conclusion)));
 function stopPolling() { clearTimeout(pollTimer); pollTimer = 0; $("liveBadge").classList.add("hidden"); }
 
+function renderResultAlert(rec, stillPending) {
+  const box = $("resultAlert");
+  const bad = rec.results.filter(r => !r.ok || hasRunFail(r));
+  if (bad.length) {
+    const names = bad.map(r => blogName(r.blog_id)).join(t("、"));
+    box.className = "result-alert err";
+    box.textContent = t("部署失败：{names}（共 {n} 个博客未上线，见下方失败原因）", { names, n: bad.length });
+    return;
+  }
+  if (!stillPending && rec.results.length && rec.results.every(r => r.ok && !r.runs_error && r.runs?.length && r.runs.every(x => x.conclusion === "success"))) {
+    box.className = "result-alert ok";
+    box.textContent = t("全部博客已部署上线");
+    return;
+  }
+  box.className = "result-alert hidden";
+  box.textContent = "";
+}
+
 async function refresh(scroll = false) {
   if (!currentId) return;
+  const wasPolling = !!pollTimer || scroll;
   const rec = await api(`/api/status/${currentId}`);
+  const stillPending = pending(rec);
   $("resultSub").textContent = `#${rec.id} · ${rec.post.title}`;
   $("resultBody").innerHTML = resultRows(rec);
+  renderResultAlert(rec, stillPending);
   $("result").classList.remove("hidden");
   if (scroll) {
+    notifiedPublishId = null;
     if (location.hash.slice(1) !== "write") location.hash = "write";
     $("result").scrollIntoView({ behavior: "smooth", block: "start" });
     pollLeft = 40;  // 约 5 分钟
   }
   stopPolling();
-  if (pending(rec) && pollLeft-- > 0) {
+  if (stillPending && pollLeft-- > 0) {
     $("liveBadge").classList.remove("hidden");
     const id = currentId;
     pollTimer = setTimeout(() => { if (id === currentId) refresh().catch(stopPolling); }, 8000);
+  } else if (!stillPending && wasPolling && notifiedPublishId !== rec.id) {
+    notifiedPublishId = rec.id;
+    const bad = rec.results.filter(r => !r.ok || hasRunFail(r));
+    if (bad.length) {
+      toast(t("{names} 部署失败，请查看下方失败原因", { names: bad.map(r => blogName(r.blog_id)).join(t("、")) }), "err", 8000);
+    } else if (rec.results.length && rec.results.every(r => r.ok && !r.runs_error)) {
+      toast(t("全部博客已部署上线"));
+    }
   }
 }
 $("btnRefresh").onclick = () => busy($("btnRefresh"), () => { pollLeft = Math.max(pollLeft, 10); return refresh().catch(e => toast(e.message, "err")); });
@@ -544,14 +728,15 @@ $("histSearch").addEventListener("input", renderHistory);
 async function historyAction(b) {
   const h = records.find(x => x.id === +b.dataset.id);
   if (b.dataset.act === "load") {
-    if (DRAFT_FIELDS.some(k => k !== "date" && $(k).value.trim())) {
-      const { ok } = await confirmDialog({ title: t("载入「{title}」？", { title: h.post.title }), text: t("会替换编辑器里当前的内容。"), ok: t("载入") });
+    if (hasUnsavedChanges()) {
+      const { ok } = await confirmDialog({ title: t("载入「{title}」？", { title: h.post.title }), text: t("会替换编辑器里当前未保存的内容。"), ok: t("载入") });
       if (!ok) return;
     }
     const p = h.post, j = a => (a || []).join(", ");
-    fillAll({ ...p, date: p.date ? String(p.date).slice(0, 16) : "", tags: j(p.tags), categories: j(p.categories), keywords: j(p.keywords) });
+    setActiveDraft(null);
     const [bid, path] = Object.entries(p._paths || {})[0] || [];
     setEditing(bid ? { blog_id: bid, path } : null);
+    fillAll({ ...p, date: p.date ? String(p.date).slice(0, 16) : "", tags: j(p.tags), categories: j(p.categories), keywords: j(p.keywords) }, false);
     location.hash = "write"; toast(t(bid ? "已载入，发布会写回原文件" : "已载入，修改后可重新发布（同 slug 需打开覆盖）"));
     return;
   }
@@ -564,6 +749,98 @@ async function historyAction(b) {
     catch (e) { return toast(e.message, "err"); }
   }
   refresh(true).catch(e => toast(e.message, "err"));
+}
+
+/* ---------- 草稿箱 ---------- */
+async function loadDrafts() {
+  $("draftBody").innerHTML = `<div class="empty-row">${t("正在读取草稿箱…")}</div>`; $("draftListCount").textContent = "";
+  try { draftsList = await api("/api/drafts"); }
+  catch (e) { $("draftBody").innerHTML = `<div class="empty-row">${esc(e.message)}</div>`; return; }
+  setDraftCount(draftsList.length);
+  renderDrafts();
+}
+
+function renderDrafts() {
+  const q = $("draftSearch").value.trim().toLowerCase();
+  const items = draftsList.filter(d => {
+    if (!q) return true;
+    const p = d.data || {};
+    return [p.title, p.slug, p.body, ...(p.tags || []), ...(p.categories || [])]
+      .some(x => String(x || "").toLowerCase().includes(q));
+  });
+  $("draftListCount").textContent = draftsList.length
+    ? t("{shown} / {total} 篇草稿", { shown: items.length, total: draftsList.length }) : "";
+  $("draftBody").innerHTML = items.length ? items.map(d => {
+    const p = d.data || {};
+    const title = p.title || t("（未命名草稿）");
+    const chars = (p.body || "").replace(/\s/g, "").length;
+    const excerpt = (p.body || "").replace(/\s+/g, " ").trim().slice(0, 120);
+    const when = (d.updated_at || "").replace("T", " ").slice(0, 16);
+    const targetPills = (p.blog_ids || []).filter(id => blogs.some(b => b.id === id))
+      .map(id => `<span class="badge">${esc(blogName(id))}</span>`).join("");
+    return `<div class="row" data-id="${d.id}"><div class="r-main">
+        <div class="r-title">${esc(title)}${activeDraft?.id === d.id ? `<span class="badge run">${t("编辑中")}</span>` : ""}${p.editing ? `<span class="badge">${t("编辑已发布文章")}</span>` : ""}</div>
+        <div class="r-sub">#${d.id} · ${t("更新于 {time}", { time: esc(when) })} · ${t("{n} 字", { n: chars })}${p.slug ? ` · <span class="mono">${esc(p.slug)}</span>` : ""}</div>
+        ${excerpt ? `<div class="draft-excerpt">${esc(excerpt)}</div>` : ""}
+        ${targetPills ? `<div class="pills">${targetPills}</div>` : ""}
+      </div><div class="r-actions">
+        <button class="btn secondary sm" data-act="continue">${t("继续编辑")}</button>
+        <button class="btn danger-ghost sm" data-act="delete">${t("删除")}</button>
+      </div></div>`;
+  }).join("") : `<div class="empty-row">${t(q ? "没有匹配的草稿" : "草稿箱还是空的")}</div>`;
+  $("draftBody").querySelectorAll("button").forEach(b => b.onclick = () => draftAction(b, +b.closest(".row").dataset.id));
+}
+$("draftSearch").addEventListener("input", renderDrafts);
+$("btnDraftRefresh").onclick = () => busy($("btnDraftRefresh"), () => loadDrafts());
+$("btnDraftNew").onclick = async () => {
+  if (hasUnsavedChanges()) {
+    const { ok } = await confirmDialog({ title: t("新建草稿？"), text: t("写作页里当前未保存的内容会被清空。"), ok: t("清空"), danger: true });
+    if (!ok) return;
+  }
+  setActiveDraft(null);
+  setEditing(null);
+  fillAll({ date: localNow() }, false);
+  location.hash = "write";
+  $("body").focus();
+};
+
+async function draftAction(btn, id) {
+  const d = draftsList.find(x => x.id === id);
+  if (!d) return;
+  if (btn.dataset.act === "continue") {
+    if (hasUnsavedChanges() && activeDraft?.id !== d.id) {
+      const { ok } = await confirmDialog({
+        title: t("载入草稿「{title}」？", { title: d.data?.title || `#${d.id}` }),
+        text: t("会替换写作页里当前未保存的内容。"), ok: t("载入"),
+      });
+      if (!ok) return;
+    }
+    const p = d.data || {}, j = a => (a || []).join(", ");
+    setEditing(p.editing || null);
+    if (Array.isArray(p.blog_ids) && p.blog_ids.length) {
+      const wanted = new Set(p.blog_ids);
+      document.querySelectorAll("#targets input").forEach(i => i.checked = wanted.has(i.value));
+    }
+    setActiveDraft({ id: d.id, updated_at: d.updated_at });
+    fillAll({ ...p, date: p.date ? String(p.date).slice(0, 16) : localNow(), tags: j(p.tags), categories: j(p.categories), keywords: j(p.keywords) }, false);
+    setActiveDraft({ id: d.id, updated_at: d.updated_at });
+    location.hash = "write";
+    toast(t("已载入草稿 #{id}", { id: d.id }));
+    return;
+  }
+  const { ok } = await confirmDialog({
+    title: t("删除这条草稿？"), danger: true, ok: t("删除"),
+    text: t("「{title}」会从服务器草稿箱永久删除。", { title: d.data?.title || `#${d.id}` }),
+  });
+  if (!ok) return;
+  await busy(btn, async () => {
+    try {
+      await api(`/api/drafts/${d.id}/delete`, {});
+      if (activeDraft?.id === d.id) setActiveDraft(null);
+      toast(t("草稿已删除"));
+      await loadDrafts();
+    } catch (e) { toast(e.message, "err"); }
+  });
 }
 
 /* ---------- 文章：仓库里已发布的文章 ---------- */
@@ -615,16 +892,17 @@ $("btnArtRefresh").onclick = () => busy($("btnArtRefresh"), () => loadArticles()
 async function articleAction(btn, path) {
   const blogId = $("artBlog").value;
   if (btn.dataset.act === "edit") {
-    if (DRAFT_FIELDS.some(k => k !== "date" && $(k).value.trim())) {
-      const { ok } = await confirmDialog({ title: t("载入这篇文章？"), text: t("会替换写作页里当前的内容（当前草稿不会保留）。"), ok: t("载入") });
+    if (hasUnsavedChanges()) {
+      const { ok } = await confirmDialog({ title: t("载入这篇文章？"), text: t("会替换写作页里当前未保存的内容。"), ok: t("载入") });
       if (!ok) return;
     }
     await busy(btn, async () => {
       try {
         const { post } = await api(`/api/blogs/${encodeURIComponent(blogId)}/articles/file?path=${encodeURIComponent(path)}`);
         const j = a => (a || []).join(", ");
-        fillAll({ ...post, date: post.date ? String(post.date).slice(0, 16) : "", tags: j(post.tags), categories: j(post.categories), keywords: j(post.keywords) });
+        setActiveDraft(null);
         setEditing({ blog_id: blogId, path });
+        fillAll({ ...post, date: post.date ? String(post.date).slice(0, 16) : "", tags: j(post.tags), categories: j(post.categories), keywords: j(post.keywords) }, false);
         location.hash = "write";
         toast(t("已载入，改完点发布会写回原文件"));
       } catch (e) { toast(e.message, "err"); }
@@ -648,6 +926,14 @@ async function articleAction(btn, path) {
 
 /* ---------- 设置 ---------- */
 const adapterLabel = name => t(adapters.find(a => a.name === name)?.label || name);
+const mcpSnippet = token => JSON.stringify({
+  mcpServers: { postflow: { url: `${location.origin}/mcp`, headers: { Authorization: `Bearer ${token}` } } },
+}, null, 2);
+
+async function copyText(text, okMsg) {
+  try { await navigator.clipboard.writeText(text); toast(okMsg); }
+  catch { toast(t("复制失败，请手动全选复制"), "err"); }
+}
 
 async function loadConfig() {
   let cfg;
@@ -659,6 +945,16 @@ async function loadConfig() {
     el.textContent = s.set ? t("已设置 {hint}", { hint: t(s.hint) }) + (s.source === "env" ? t(" · 环境变量") : "") : t("未设置");
     document.querySelector(`[data-clear="${key}"]`).classList.toggle("hidden", s.source !== "page");
   }
+  const mt = cfg.secrets.mcp_token || { set: false, hint: "", source: "" };
+  $("mcpUrl").textContent = `${location.origin}/mcp`;
+  $("mcpExample").textContent = mcpSnippet("<YOUR_MCP_TOKEN>");
+  $("mcpState").className = `badge ${mt.set ? "ok" : "warn"}`;
+  $("mcpState").textContent = t(mt.set ? "已启用" : "未配置");
+  $("st_mcp_token").className = `badge ${mt.set ? "ok" : "warn"}`;
+  $("st_mcp_token").textContent = mt.set ? t("已设置 {hint}", { hint: t(mt.hint) }) + (mt.source === "env" ? t(" · 环境变量") : "") : t("未设置");
+  $("btnGenMcp").textContent = t(mt.set ? "重新生成" : "生成 Token");
+  $("btnGenMcp").dataset.hasToken = mt.set ? "1" : "";
+  $("btnClearMcp").classList.toggle("hidden", mt.source !== "page");
   $("model").value = cfg.secrets.anthropic_model;
   $("aiProvider").innerHTML = Object.entries(cfg.ai_providers).map(([k, v]) => `<option value="${esc(k)}">${esc(t(v))}</option>`).join("");
   $("aiProvider").value = cfg.secrets.ai_provider; $("aiBaseUrl").value = cfg.secrets.ai_base_url || "";
@@ -814,6 +1110,47 @@ document.querySelectorAll("[data-clear]").forEach(b => b.onclick = async () => {
   try { await api("/api/config/secrets", { [b.dataset.clear]: "" }); toast(t("已清除")); await loadConfig(); }
   catch (e) { toast(e.message, "err"); }
 });
+
+$("btnCopyMcpUrl").onclick = () => copyText($("mcpUrl").textContent, t("已复制接入地址"));
+$("btnCopyMcpToken").onclick = () => copyText($("mcpNewToken").textContent, t("已复制 MCP Token"));
+$("btnCopyMcpSnippet").onclick = () => copyText($("mcpNewSnippet").textContent, t("已复制 MCP 配置"));
+
+$("btnGenMcp").onclick = async () => {
+  if ($("btnGenMcp").dataset.hasToken) {
+    const { ok } = await confirmDialog({
+      title: t("重新生成 MCP Token？"),
+      text: t("旧 Token 会立即失效，已接入的 AI 客户端需要换新 Token。"),
+      ok: t("重新生成"), danger: true,
+    });
+    if (!ok) return;
+  }
+  await busy($("btnGenMcp"), async () => {
+    try {
+      const r = await api("/api/config/mcp/generate", {});
+      $("mcpNewToken").textContent = r.token;
+      $("mcpNewSnippet").textContent = mcpSnippet(r.token);
+      $("mcpNewBox").classList.remove("hidden");
+      await loadConfig();
+      toast(t("已生成 MCP Token，请及时复制保存"));
+    } catch (e) { toast(e.message, "err"); }
+  });
+};
+
+$("btnClearMcp").onclick = async () => {
+  const { ok } = await confirmDialog({
+    title: t("清除 MCP Token？"),
+    text: t("清除后外部 AI 客户端将无法接入，直到重新生成。"),
+    ok: t("清除"), danger: true,
+  });
+  if (!ok) return;
+  try {
+    await api("/api/config/mcp/clear", {});
+    $("mcpNewBox").classList.add("hidden");
+    $("mcpNewToken").textContent = $("mcpNewSnippet").textContent = "";
+    await loadConfig();
+    toast(t("已清除"));
+  } catch (e) { toast(e.message, "err"); }
+};
 
 $("btnChangePw").onclick = () => {
   if ($("pwNew").value.length < 8) return toast(t("新密码至少 8 位"), "err");

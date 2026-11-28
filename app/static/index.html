@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="light dark">
 <title>Postflow</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2318181b'/%3E%3Cpath d='M10 22 22 10M13 10h9v9' stroke='%23fff' stroke-width='2.4' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/style.css?v=20261128c">
 <script src="/static/theme-init.js"></script>
 </head>
 <body>
@@ -30,6 +30,7 @@
   <symbol id="i-new" viewBox="0 0 24 24"><path d="M7 3h7l5 5v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM14 3v5h5M12 11v6M9 14h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M20 20l-4.2-4.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
   <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-save" viewBox="0 0 24 24"><path d="M6 3h9l4 4v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM8 3v5h7V3M8 21v-6h8v6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 </svg>
 
 <!-- ============ 登录 / 首次设置 ============ -->
@@ -85,6 +86,7 @@
       <a class="brand" href="#write"><svg class="logo"><use href="#i-logo"/></svg><span>Postflow</span></a>
       <nav class="seg" id="nav">
         <a href="#write" data-view="write">写作</a>
+        <a href="#drafts" data-view="drafts">草稿<span class="nav-count hidden" id="draftCount" data-i18n="off"></span></a>
         <a href="#articles" data-view="articles">文章</a>
         <a href="#history" data-view="history">历史</a>
         <a href="#settings" data-view="settings">设置</a>
@@ -108,6 +110,7 @@
           <div class="actions"><button class="btn ghost sm" id="btnRefresh"><svg><use href="#i-refresh"/></svg>刷新状态</button>
             <button class="icon-btn" id="btnCloseResult" aria-label="收起"><svg><use href="#i-close"/></svg></button></div>
         </div>
+        <div id="resultAlert" class="result-alert hidden" data-i18n="off"></div>
         <div id="resultBody" class="rows" data-i18n="off"></div>
       </div>
 
@@ -116,6 +119,16 @@
         <div class="eb-main">正在编辑 <b id="editingName"></b> 上的已发布文章 <code id="editingPath"></code>
           <span class="muted">发布会写回原文件，只改你动过的部分</span></div>
         <button class="btn ghost sm" id="btnStopEditing" title="之后发布当作新文章">取消关联</button>
+      </div>
+
+      <div id="draftBar" class="draft-bar hidden">
+        <svg><use href="#i-save"/></svg>
+        <div class="eb-main">正在编辑草稿 #<b id="draftBarId" data-i18n="off"></b>
+          <span class="muted" id="draftBarSub" data-i18n="off"></span></div>
+        <div class="actions">
+          <button class="btn ghost sm" id="btnDraftSaveAs">另存为新草稿</button>
+          <button class="btn ghost sm" id="btnStopDraft" title="不再更新这条草稿">取消关联</button>
+        </div>
       </div>
 
       <div class="write">
@@ -160,6 +173,7 @@
             <label class="switch"><input type="checkbox" id="overwrite"><span class="track"></span><span>目标文件已存在时覆盖</span></label>
           </div>
           <div class="publish-bar">
+            <button class="btn secondary" id="btnSaveDraft" title="保存到服务器草稿箱（⌘S）"><svg><use href="#i-save"/></svg><span>存草稿</span></button>
             <button class="btn secondary" id="btnPreview"><svg><use href="#i-doc"/></svg>预览</button>
             <button class="btn primary" id="btnPublish"><svg><use href="#i-send"/></svg>发布</button>
           </div>
@@ -167,7 +181,19 @@
       </div>
     </section>
 
-    <!-- 历史 -->
+    <!-- 草稿箱 -->
+    <section id="view-drafts" class="view hidden">
+      <div class="page-head"><h1>草稿箱</h1><p class="muted">存在服务器数据库，跨设备同步，不会提交到 GitHub。发布成功后会自动移出草稿箱。</p></div>
+      <div class="toolbar">
+        <label class="search"><svg><use href="#i-search"/></svg><input type="text" id="draftSearch" placeholder="搜索标题、slug 或正文"></label>
+        <button class="btn secondary" id="btnDraftRefresh" title="刷新草稿箱"><svg><use href="#i-refresh"/></svg></button>
+        <button class="btn primary" id="btnDraftNew"><svg><use href="#i-new"/></svg>新建草稿</button>
+      </div>
+      <div class="card flush"><div id="draftBody" class="rows" data-i18n="off"></div></div>
+      <p class="muted art-count" id="draftListCount" data-i18n="off"></p>
+    </section>
+
+    <!-- 文章 -->
     <section id="view-articles" class="view hidden">
       <div class="page-head"><h1>文章</h1><p class="muted">直接读取博客仓库里的全部文章（包括以前用别的方式发的）。编辑会写回原文件、只改你动过的部分；删除会同时登记 SEO 守门的放行名单。</p></div>
       <div class="toolbar">
@@ -225,6 +251,39 @@
         <p class="hint" id="aiTestMsg"></p>
         <div class="form-foot"><button class="btn secondary" id="btnTestAI"><svg><use href="#i-refresh"/></svg>测试连接</button>
           <button class="btn primary" id="btnSaveAI">保存</button></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><div><h2>MCP 接口</h2><p class="muted">让 Claude Code、Codex、Cursor、Antigravity 等 AI 客户端直接把文章写入草稿箱（不会自动发布到线上）。</p></div>
+          <span class="badge" id="mcpState"></span></div>
+        <div class="field">
+          <span class="field-label">接入地址（Streamable HTTP）</span>
+          <div class="mcp-row">
+            <code class="mcp-url" id="mcpUrl" data-i18n="off"></code>
+            <button class="btn ghost sm" type="button" id="btnCopyMcpUrl">复制</button>
+          </div>
+        </div>
+        <div class="field">
+          <span class="field-label">访问 Token <span class="badge" id="st_mcp_token"></span></span>
+          <div class="mcp-row">
+            <button class="btn secondary sm" type="button" id="btnGenMcp">生成 Token</button>
+            <button class="btn danger-ghost sm hidden" type="button" id="btnClearMcp">清除</button>
+          </div>
+        </div>
+        <div id="mcpNewBox" class="mcp-box hidden">
+          <p class="hint warn">以下 Token 只显示这一次，请立即复制保存。</p>
+          <div class="mcp-row">
+            <code class="mcp-url" id="mcpNewToken" data-i18n="off"></code>
+            <button class="btn secondary sm" type="button" id="btnCopyMcpToken">复制 Token</button>
+          </div>
+          <pre class="code" id="mcpNewSnippet" data-i18n="off"></pre>
+          <div class="form-foot"><button class="btn secondary sm" type="button" id="btnCopyMcpSnippet">复制配置</button></div>
+        </div>
+        <details class="adv">
+          <summary>接入配置示例</summary>
+          <pre class="code" id="mcpExample" data-i18n="off"></pre>
+          <p class="hint">提供工具：<code>list_blogs</code>、<code>create_draft</code>、<code>list_drafts</code>、<code>get_draft</code>、<code>update_draft</code>、<code>delete_draft</code>（只操作草稿箱，不会直接发布）。</p>
+        </details>
       </div>
 
       <div class="card">
@@ -323,6 +382,7 @@
     <div data-panel="keys" class="hidden">
       <div data-lang="zh">
         <table class="keys">
+          <tr><td>保存草稿</td><td><kbd class="mod">⌘</kbd> <kbd>S</kbd></td></tr>
           <tr><td>预览</td><td><kbd class="mod">⌘</kbd> <kbd>Enter</kbd></td></tr>
           <tr><td>发布</td><td><kbd class="mod">⌘</kbd> <kbd>Shift</kbd> <kbd>Enter</kbd></td></tr>
           <tr><td>按纯文本粘贴（不转换格式）</td><td><kbd class="mod">⌘</kbd> <kbd>Shift</kbd> <kbd>V</kbd></td></tr>
@@ -333,6 +393,7 @@
       </div>
       <div data-lang="en">
         <table class="keys">
+          <tr><td>Save draft</td><td><kbd class="mod">⌘</kbd> <kbd>S</kbd></td></tr>
           <tr><td>Preview</td><td><kbd class="mod">⌘</kbd> <kbd>Enter</kbd></td></tr>
           <tr><td>Publish</td><td><kbd class="mod">⌘</kbd> <kbd>Shift</kbd> <kbd>Enter</kbd></td></tr>
           <tr><td>Paste as plain text (no conversion)</td><td><kbd class="mod">⌘</kbd> <kbd>Shift</kbd> <kbd>V</kbd></td></tr>
@@ -354,7 +415,8 @@
         <details><summary>AI 用中转站怎么配？</summary><p>「设置 → AI 接口」：中转站是 Anthropic 格式（如 Claude Code 用的那种）就选「Anthropic 格式」，接口地址填中转站给的地址；是 OpenAI 格式（DeepSeek、Kimi、OpenRouter、各种 API 聚合）就选「OpenAI 兼容格式」，地址一般填到 <code>/v1</code>。填好 Key 和模型名，先点「测试连接」，通过了再保存。</p></details>
         <details><summary>AI 生成失败</summary><p>先去「设置 → AI 接口」点「测试连接」看具体原因：401 是 Key 不对，404 多半是接口地址或模型名不对，429 是额度或限流。AI 只是辅助，失败了手动填写一样能发布。</p></details>
         <details><summary>后来新加了博客，旧文章怎么补发？</summary><p>「历史」里每条记录会出现「补发 N 个」，用当时保存的内容生成并提交。想先改内容，就点「载入编辑」。</p></details>
-        <details><summary>草稿存在哪？</summary><p>只存在当前浏览器本地。换设备、清除网站数据都会丢失，重要文章请自己留底。</p></details>
+        <details><summary>草稿存在哪？</summary><p>点「存草稿」（或按 ⌘S）会存到服务器数据库，可存多篇、跨设备同步，也不会提交到 GitHub，发布成功后自动移出草稿箱。正在输入但还没保存的内容也会自动暂存在当前浏览器里防止误关丢失。</p></details>
+        <details><summary>怎么让 AI 通过 MCP 直接把文章写进草稿箱？</summary><p>去「设置 → MCP 接口」点「生成 Token」，复制生成的 JSON 配置粘贴到 Claude Code、Codex、Cursor 或 Antigravity 的 MCP 配置里即可。AI 可调用 <code>create_draft</code> 直接创建草稿（并可选自动补全 SEO），之后你在网页「草稿」页预览并手动点击发布。</p></details>
     
       </div>
       <div data-lang="en">
@@ -369,16 +431,17 @@
         <details><summary>How do I use an API relay for AI?</summary><p>Settings → AI provider: for an Anthropic-format relay (like the ones Claude Code uses), choose “Anthropic format” and enter the relay's URL. For an OpenAI-format one (DeepSeek, Kimi, OpenRouter, aggregators), choose “OpenAI-compatible”; the URL usually ends in <code>/v1</code>. Enter the key and model name, click “Test connection”, and save once it passes.</p></details>
         <details><summary>AI generation failed</summary><p>Go to Settings → AI provider and click “Test connection” for the exact cause: 401 is a bad key, 404 is usually a wrong URL or model name, 429 is quota or rate limiting. AI is optional: you can always fill the fields in by hand and publish.</p></details>
         <details><summary>I added a blog later. How do I publish old posts to it?</summary><p>In History, each record shows “Publish to N more”, which regenerates and commits the post as it was saved. To change it first, click “Load to edit”.</p></details>
-        <details><summary>Where is my draft stored?</summary><p>Only in this browser. Switching devices or clearing site data loses it, so keep your own copy of anything important.</p></details>
+        <details><summary>Where is my draft stored?</summary><p>Clicking “Save draft” (or pressing ⌘S) saves to the server's database—supporting multiple drafts across devices without committing to GitHub, and auto-removing after publishing succeeds. Unsaved edits are also buffered locally in this browser to guard against accidental closes.</p></details>
+        <details><summary>How can AI clients save articles straight to Drafts via MCP?</summary><p>Open Settings → MCP endpoint, click “Generate token”, and paste the JSON snippet into Claude Code, Codex, Cursor or Antigravity. The AI can call <code>create_draft</code> (with optional SEO auto-enrichment), and you review and publish from the Drafts tab.</p></details>
       </div>
     </div>
   </div>
 </dialog>
 
 <div id="toasts" class="toasts" aria-live="polite" data-i18n="off"></div>
-<script src="/static/i18n.js"></script>
+<script src="/static/i18n.js?v=20261128c"></script>
 <script src="/static/fx.js"></script>
 <script src="/static/html2md.js"></script>
-<script src="/static/app.js"></script>
+<script src="/static/app.js?v=20261128c"></script>
 </body>
 </html>

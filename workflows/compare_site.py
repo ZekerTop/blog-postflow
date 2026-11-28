@@ -36,6 +36,7 @@ HASHED = re.compile(r"[.-][0-9A-Za-z_]{8,}\.(js|css|map|mjs)(\.LICENSE\.txt)?$")
 JUNK = {".DS_Store", "Thumbs.db", "desktop.ini",  # 系统垃圾文件，消失是好事
         ".nojekyll"}  # 部署时由 actions-gh-pages 自动加到线上，构建产物里本来就没有
 SKIP_DIRS = {".git", ".github"}
+LIST_PAGE_PREFIXES = ("page/", "tags/", "categories/", "archives/")
 # 正文容器：(标签, 属性, 值)，标签为 None 表示不限；页面里恰好出现一次才比（首页、列表页有多个摘要，跳过）
 BODY_CONTAINERS = (
     (None, "id", "article-container"),        # Hexo Butterfly
@@ -187,6 +188,15 @@ def is_allowed(path: str, allowed: list[str]) -> bool:
     return any(fnmatch.fnmatch(path, a) or fnmatch.fnmatch(path, "*/" + a) for a in allowed)
 
 
+def is_list_or_404(path: str) -> bool:
+    return (
+        path == "index.html"
+        or path.rsplit("/", 1)[-1] == "404.html"
+        or path.startswith(LIST_PAGE_PREFIXES)
+        or "/page/" in f"/{path}"
+    )
+
+
 def compare(live: Path, new: Path, allowed: list[str] | None = None) -> dict:
     allowed = allowed or []
     lf, nf = files(live), files(new)
@@ -214,7 +224,7 @@ def compare(live: Path, new: Path, allowed: list[str] | None = None) -> dict:
         diff = {f: (a.get(f, ""), b.get(f, "")) for f in sorted(set(a) | set(b)) if a.get(f, "") != b.get(f, "")}
         if diff:
             r["seo_changed"].append({"page": k, "fields": diff})
-        old_body = None if k.rsplit("/", 1)[-1] == "404.html" else body_html(lf[k])  # 404 页不收录，VuePress 还会随机换提示语
+        old_body = None if is_list_or_404(k) else body_html(lf[k])  # 404 与列表/分类/标签/归档/分页跳过，只守文章与独立页
         if old_body is not None and old_body != body_html(nf[k]):
             r["body_changed"].append(k)
         if visible_text(lf[k]) != visible_text(nf[k]):

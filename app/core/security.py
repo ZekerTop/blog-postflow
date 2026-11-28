@@ -66,15 +66,17 @@ def check_public_url(url: str) -> None:
 
 
 class LoginLimiter:
-    def __init__(self):
+    def __init__(self, max_fails: int = MAX_FAILS, window: int = WINDOW):
+        self.max_fails = max_fails
+        self.window = window
         self.fails: dict[str, deque[float]] = defaultdict(deque)
 
     def check(self, key: str) -> None:
         q = self.fails[key]
         now = time.time()
-        while q and now - q[0] > WINDOW:
+        while q and now - q[0] > self.window:
             q.popleft()
-        if len(q) >= MAX_FAILS:
+        if len(q) >= self.max_fails:
             raise TooManyRequests("失败次数过多，15 分钟后再试")
 
     def fail(self, key: str) -> None:

@@ -49,6 +49,7 @@ class ConfigService:
         self.github_factory = github_factory
         self._clients: dict[str, GitHub] = {}  # 按 Token 缓存：不同博客可能在不同 GitHub 账号
         self.limiter = LoginLimiter()
+        self.mcp_limiter = LoginLimiter(max_fails=20, window=900)
         self.setup_code = "" if self.password_hash() else secrets.token_hex(4)
         self._import_blogs_yml()
 
@@ -109,6 +110,35 @@ class ConfigService:
         """留空 = 官方地址。不读 ANTHROPIC_BASE_URL 环境变量（本机给 Claude Code 配的中转不该被带进来）。"""
         return self.store.get("ai_base_url")
 
+    def mcp_token(self) -> str:
+        return self.store.get("mcp_token") or self.settings.mcp_token
+
+    def mcp_token_view(self) -> dict:
+        db, env = self.store.get("mcp_token"), self.settings.mcp_token
+        value = db or env
+        return {"set": bool(value), "hint": mask(value) if value else "",
+                "source": "page" if db else ("env" if env else "")}
+
+    def generate_mcp_token(self) -> str:
+        token = f"pf_{secrets.token_urlsafe(32)}"
+        self.store.set("mcp_token", token)
+        log.info("config mcp_token generated")
+        return token
+
+    def clear_mcp_token(self) -> None:
+        self.store.set("mcp_token", "")
+        log.info("config mcp_token cleared")
+
+    def verify_mcp_token(self, token: str, client_key: str) -> None:
+        expected = self.mcp_token()
+        if not expected:
+            raise Unauthorized("尚未配置 MCP Token，请先在「设置 → MCP 接口」生成")
+        self.mcp_limiter.check(client_key)
+        if not token or not hmac.compare_digest(token, expected):
+            self.mcp_limiter.fail(client_key)
+            raise Unauthorized("MCP Token 无效")
+        self.mcp_limiter.reset(client_key)
+
     def secrets_view(self) -> dict:
         out = {}
         for key, label in SECRETS.items():
@@ -119,6 +149,7 @@ class ConfigService:
         out["anthropic_model"] = self.model()
         out["ai_provider"] = self.ai_provider()
         out["ai_base_url"] = self.ai_base_url()
+        out["mcp_token"] = self.mcp_token_view()
         return out
 
     def update_secrets(self, changes: dict[str, str | None]) -> None:
